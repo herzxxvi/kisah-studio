@@ -1,0 +1,22 @@
+{
+  "name": "kisah-studio",
+  "version": "1.0.0",
+  "description": "Video storytelling pendek: karakter 2D cut-out di dunia 3D (Three.js), narasi TTS open-source, caption per kata, musik sintetis - semua dirender lokal.",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "postinstall": "node tools/setup_lib.js",
+    "assets": "python tools/fetch_assets.py",
+    "tts": "python tools/tts.py",
+    "timeline": "python tools/assemble.py",
+    "music": "python tools/music.py",
+    "preview": "node tools/render.js out/preview --gpu --times 2,10,20,30,40,50,60,70",
+    "render": "node tools/render.js out/frames --gpu --jobs 3",
+    "render:cpu": "node tools/render.js out/frames --jobs 3",
+    "finish": "python tools/finish.py"
+  },
+  "dependencies": {
+    "playwright": "^1.57.0",
+    "three": "^0.170.0"
+  }
+}

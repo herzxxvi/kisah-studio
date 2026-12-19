@@ -1,0 +1,378 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+@font-face{font-family:"Baloo 2";src:url(assets/fonts/Baloo2-ExtraBold.ttf);font-weight:400 800;font-display:block}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:1080px;height:1920px;overflow:hidden;background:#000}
+#c{position:absolute;inset:0}
+#cap{position:absolute;left:70px;right:70px;top:1380px;text-align:center;font-family:"Baloo 2";font-weight:800;font-size:92px;line-height:1.05;color:#fff;
+  paint-order:stroke fill;-webkit-text-stroke:16px #111;letter-spacing:.5px;filter:drop-shadow(0 8px 10px rgba(0,0,0,.45))}
+#cap span{display:inline-block;margin:0 10px}
+#cap span.k{color:#ffd23f}
+#fade{position:absolute;inset:0;background:#000;opacity:0}
+</style>
+<script type="importmap">{"imports":{"three":"./lib/build/three.module.js","three/addons/":"./lib/jsm/"}}</script>
+</head><body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<div id="cap"></div><div id="fade"></div>
+<script>
+// deterministic randomness (every render shard must build the identical world)
+(function(){let s=1234567;Math.random=function(){s=(s*16807)%2147483647;return (s-1)/2147483646;};})();
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { makeChar, propCard, tintUniform } from './chars.js';
+import { buildWorld, loadSky } from './world.js';
+
+const Wd = 1080, Ht = 1920;
+await document.fonts.load('800 40px "Baloo 2"');
+const TL = await (await fetch('timeline.json')).json();
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(Wd, Ht, false);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, Wd / Ht, 0.05, 200);
+
+// ---------- lights / looks ----------
+const sun = new THREE.DirectionalLight(0xffffff, 3); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
+Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 60 });
+scene.add(sun, sun.target);
+const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.3); scene.add(hemi);
+const world = buildWorld(scene);
+const SKY = { dusk: await loadSky(renderer, 'kiara_7_late-afternoon_1k.hdr'), morn: await loadSky(renderer, 'kloofendal_48d_partly_cloudy_puresky_1k.hdr') };
+const LOOK = {
+  dusk: { sky: 'dusk', sun: 0xffa95e, si: 4.6, dir: [-7, 3.4, 6], hs: 0xffe0c0, hg: 0x6a5a48, hi: 0.55, env: 0.95, tint: [1.0, 0.95, 0.88], exp: 1.3, glow: 1.4, grade: [1.04, 1.0, 0.94], bgRot: 2.2 },
+  morn: { sky: 'morn', sun: 0xfff0d6, si: 4.8, dir: [6, 6.5, 6], hs: 0xe0ecff, hg: 0x6a6050, hi: 0.6, env: 1.1, tint: [1.0, 1.0, 0.98], exp: 1.3, glow: 0.0, grade: [1.02, 1.0, 0.96], bgRot: 0.6 },
+};
+let curLook = null;
+function setLook(k) {
+  if (curLook === k) return; curLook = k; const L = LOOK[k];
+  scene.background = SKY[L.sky].bg; scene.environment = SKY[L.sky].env; scene.environmentIntensity = L.env; scene.backgroundIntensity = 1;
+  scene.backgroundRotation.set(0, L.bgRot, 0); scene.environmentRotation.set(0, L.bgRot, 0);
+  sun.color.set(L.sun); sun.intensity = L.si; hemi.color.set(L.hs); hemi.groundColor.set(L.hg); hemi.intensity = L.hi;
+  tintUniform.value.setRGB(...L.tint);
+  world.winGlow.forEach(m => { m.emissive.set(0xffb060); m.emissiveIntensity = L.glow; m.emissiveMap = m.map; m.needsUpdate = true; });
+  post.uniforms.expo.value = L.exp; post.uniforms.grade.value.set(...L.grade);
+}
+function aimSun(target) { const L = LOOK[curLook]; sun.target.position.copy(target); sun.position.copy(target).add(new THREE.Vector3(...L.dir).normalize().multiplyScalar(25)); }
+
+// ---------- post: thin-lens DOF + ACES + grade ----------
+const rt = new THREE.WebGLRenderTarget(Wd, Ht, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(Wd, Ht) });
+const post = new THREE.ShaderMaterial({
+  uniforms: { tC: { value: rt.texture }, tD: { value: rt.depthTexture }, near: { value: 0.05 }, far: { value: 200 }, focus: { value: 3 }, ap: { value: 30 }, maxR: { value: 16 },
+    res: { value: new THREE.Vector2(Wd, Ht) }, expo: { value: 1 }, grade: { value: new THREE.Vector3(1, 1, 1) }, time: { value: 0 }, vig: { value: 0.28 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }',
+  fragmentShader: `
+  varying vec2 vUv; uniform sampler2D tC,tD; uniform float near,far,focus,ap,maxR,expo,time,vig; uniform vec2 res; uniform vec3 grade;
+  float lin(float d){ float z=d*2.-1.; return 2.*near*far/(far+near-z*(far-near)); }
+  float coc(float z){ return clamp(abs(1./focus-1./z)*ap*focus, 0., maxR); }
+  vec3 aces(vec3 x){ x*=0.8; return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.,1.); }
+  float h(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
+  void main(){
+    float zc=lin(texture2D(tD,vUv).r), c0=coc(zc);
+    vec3 acc=texture2D(tC,vUv).rgb; float ws=1.;
+    if(c0>0.6 || maxR>0.){
+      for(int i=1;i<48;i++){
+        float r=sqrt(float(i)/48.), a=float(i)*2.39996; float d=r*maxR;
+        vec2 suv=vUv+vec2(cos(a),sin(a))*d/res;
+        float zs=lin(texture2D(tD,suv).r), cs=coc(zs);
+        float cov = zs<zc-0.05 ? cs : min(cs,c0);   // near samples may bleed, far ones only as much as we are blurred
+        float w=clamp(cov-d+1.,0.,1.);
+        acc+=texture2D(tC,suv).rgb*w; ws+=w;
+      }
+    }
+    vec3 col=acc/ws*expo;
+    col=aces(col*1.0);
+    col=pow(col,vec3(1./2.2));
+    col*=grade;
+    col=mix(vec3(dot(col,vec3(.299,.587,.114))),col,1.08);
+    vec2 q=vUv-.5; q.x*=0.75; col*=1.-vig*smoothstep(.25,.85,length(q)*1.35);
+    col+= (h(vUv*res+time*61.)-.5)*0.025;
+    gl_FragColor=vec4(col,1.);
+  }` , depthTest: false, depthWrite: false });
+const postScene = new THREE.Scene(); postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post));
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+// ---------- cast & props ----------
+const ujang = makeChar('ujang', { shoes: 'old' }), bapak = makeChar('bapak', { shoes: 'worn' }), bimo = makeChar('bimo'), tari = makeChar('tari');
+const CH = [ujang, bapak, bimo, tari]; CH.forEach(c => scene.add(c.root));
+const P = {};
+function prop(name, kind, scale = 1) { const m = propCard(kind); m.scale.setScalar(scale); scene.add(m); P[name] = m; return m; }
+prop('thrown', 'shoeOld', 1); prop('held', 'shoeOld', 1); prop('needle', 'needle', 1);
+prop('matL', 'shoeNew', 1); prop('matR', 'shoeNew', 1); prop('show', 'shoeNew', 1);
+prop('nosole', 'shoeNoSole', 1); prop('feet', 'bareFeet', 1); prop('ujangShoe', 'shoeOld', 1); prop('ujangNew', 'shoeNew', 1); prop('newL', 'shoeNew', 1); prop('newR', 'shoeNew', 1); prop('raHold', 'shoeNew', 1);
+const rackShoes = []; world.stall.traverse(o => { if (o.name === 'rackShoe') rackShoes.push(o); });
+
+// ---------- timeline helpers ----------
+const Ls = {}; TL.lines.forEach(l => Ls[l.id] = l);
+const S = id => Ls[id].s, E = id => Ls[id].e;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => x * x * (3 - 2 * x);
+const eio = x => (x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const lerp = (a, b, t) => a + (b - a) * t;
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const vl = (a, b, t) => a.clone().lerp(b, t);
+// keyframes [[t,v],...] (numbers or Vector3)
+function K(t, ks, f = ease) {
+  if (t <= ks[0][0]) return ks[0][1]; const n = ks.length;
+  if (t >= ks[n - 1][0]) return ks[n - 1][1];
+  for (let i = 0; i < n - 1; i++) if (t < ks[i + 1][0]) { const u = f((t - ks[i][0]) / (ks[i + 1][0] - ks[i][0])); const a = ks[i][1], b = ks[i + 1][1]; return a.isVector3 ? vl(a, b, u) : lerp(a, b, u); }
+}
+const talk = (t, on) => on ? clamp(0.55 + Math.sin(t * 17) * 0.35 + Math.sin(t * 7.3) * 0.25, 0, 1) * (Math.sin(t * 2.1) > -0.85 ? 1 : 0.2) : 0;
+const blink = (t, o = 0) => ((t + o) % 3.4) < 0.11;
+const inLine = (t, id, pad = 0) => t >= S(id) - pad && t <= E(id) + pad;
+
+const BAPAK_SEAT = V(-0.3, 0.15, -4.68);
+function place(c, p, vis = true) { c.root.visible = vis; if (p) c.root.position.copy(p); }
+function hideAll() { CH.forEach(c => c.root.visible = false); Object.values(P).forEach(m => m.visible = false); rackShoes.forEach(m => m.visible = true); }
+function put(name, p, rot = [0, 0, 0], s) { const m = P[name]; m.visible = true; m.position.copy(p); m.rotation.set(...rot); if (s) m.scale.setScalar(s); return m; }
+// attach prop to a hand (world placement computed after pose update)
+const hand = (c, side) => { c.root.updateMatrixWorld(true); return c.props[side].getWorldPosition(new THREE.Vector3()); };
+
+let CAM = { pos: V(0, 1.5, 5), tgt: V(0, 1, -4), fov: 40, focus: null, ap: 30, maxR: 16, shake: 0, roll: 0 };
+function cam(pos, tgt, o = {}) { CAM = { pos, tgt, fov: o.fov ?? 40, focus: o.focus ?? null, ap: o.ap ?? 26, maxR: o.maxR ?? 14, shake: o.shake ?? 0, roll: o.roll ?? 0 }; }
+
+// Bapak at the stall, sewing
+function bapakSewing(t, e = 'neutral', o = {}) {
+  place(bapak, BAPAK_SEAT); bapak.setShoes(o.shoes || 'worn');
+  const st = Math.sin(t * 5.2);
+  bapak.pose({ sit: 1, armR: 0.55 + st * 0.18, armL: 0.62, headTilt: 0.06, lean: 0.03 });
+  bapak.setFace({ e, m: o.m || 0, b: blink(t, 1.3), lx: 0.2, ly: 0.9 });
+  const hl = hand(bapak, 'L'), hr = hand(bapak, 'R');
+  put('held', hl.add(V(0.05, 0.02, 0.06)), [0, 0, 0.25], 0.85);
+  put('needle', hr.add(V(0, 0.08, 0.06)), [0, 0, 0.3 + st * 0.2], 1);
+}
+const words = TL.lines.flatMap(l => l.words.map(w => ({ ...w, line: l.id })));
+const KEY = /^(ujang|jang|bapak|bapaknya|sepatu|sepatunya|sol|kaki|kakinya|alas|nak|pagi|bolong|jebol|ketawa|marah|senyum|baru|berhenti|sendiri|sakit|diam|ajari|tersenyum|menjahit)$/i;
+function captions(t) {
+  const el = document.getElementById('cap');
+  let cur = -1; for (let i = 0; i < words.length; i++) if (t >= words[i].s - 0.05) cur = i;
+  if (cur < 0 || t > words[cur].e + 0.6) { el.innerHTML = ''; return; }
+  // chunk: up to 3 words, break on punctuation / line change
+  const chunks = []; let ch = [];
+  for (let i = 0; i < words.length; i++) {
+    ch.push(i); const w = words[i].w, nx = words[i + 1];
+    if (ch.length >= 3 || /[,.!?]$/.test(w) || !nx || nx.line !== words[i].line || (nx.s - words[i].e) > 0.35) { chunks.push(ch); ch = []; }
+  }
+  const c = chunks.find(c => c.includes(cur));
+  el.innerHTML = c.map(i => { const w = words[i].w.replace(/[",]/g, ''); return `<span class="${KEY.test(w.replace(/[.!?]/g, '')) ? 'k' : ''}">${w}</span>`; }).join(' ');
+  const age = t - words[c[0]].s; el.style.transform = `scale(${1 + 0.12 * Math.max(0, 1 - age / 0.12)})`;
+}
+
+// ---------- shots ----------
+const SHOTS = [
+  // hook: Raka ashamed in front, Bapak sewing behind
+  ['L01', 'dusk', (t, u, D) => {
+    bapakSewing(t);
+    place(ujang, V(1.3, 0.15, -3.0)); ujang.pose({ armL: 0.1, armR: 0.1, headTilt: -0.08 });
+    ujang.setFace({ e: 'ashamed', b: blink(t), lx: 1, ly: 0.6 });
+    cam(K(u, [[0, V(2.15, 1.12, -0.75)], [D, V(1.95, 1.08, -1.2)]]), V(0.6, 0.92, -3.8), { fov: 45, focus: 2.0, ap: 36 });
+  }],
+  // flash-forward: low on bare feet, morning (mystery)
+  ['L02', 'morn', (t, u, D) => {
+    bapakSewing(t, 'neutral', { shoes: 'bare' }); rackShoes.forEach(m => m.visible = false); bapak.feet.forEach(f => f.visible = false);
+    put('feet', V(-0.3, 0.155, -4.42), [0, 0, 0], 0.95); put('nosole', V(0.22, 0.16, -4.3), [0, 0, 0], 0.85);
+    cam(K(u, [[0, V(-0.3, 0.27, -2.6)], [D, V(-0.32, 0.25, -3.1)]]), V(-0.32, 0.2, -4.45), { fov: 38, focus: 1.6, ap: 40 });
+    fadeIn(u, 0.15);
+  }],
+  // establishing street, Raka walks home from school
+  ['L03', 'dusk', (t, u, D) => {
+    bapakSewing(t);
+    const x = K(u, [[0, -4.6], [D, -1.6]], x => x); place(ujang, V(x, 0.15, -3.15));
+    ujang.pose({ walk: t * 7, walkAmt: 1 }); ujang.setFace({ e: 'neutral', b: blink(t), lx: 0.4 });
+    cam(K(u, [[0, V(-1.2, 2.9, 6.0)], [D, V(-0.9, 1.9, 2.6)]]), K(u, [[0, V(-1.2, 2.2, -4)], [D, V(-0.9, 1.25, -4)]]), { fov: 50, ap: 8 });
+  }],
+  // Bapak sewing all day
+  ['L04', 'dusk', (t, u, D) => {
+    bapakSewing(t, 'neutral');
+    place(ujang, V(-1.6 + u * 0.6, 0.15, -3.2)); ujang.pose({ walk: t * 7, walkAmt: clamp(1 - u / 1.4) }); ujang.setFace({ e: 'neutral', lx: 1, b: blink(t) });
+    ujang.root.visible = u < 1.6;
+    cam(K(u, [[0, V(0.75, 1.2, -2.1)], [D, V(0.4, 1.08, -2.65)]]), V(-0.3, 0.98, -4.5), { fov: 45, ap: 30 });
+  }],
+  // friends laugh
+  ['L05', 'dusk', (t, u, D) => {
+    bapakSewing(t);
+    place(ujang, V(1.05, 0.15, -3.35)); ujang.pose({ armL: 0.08, armR: 0.08 }); ujang.setFace({ e: 'shock', b: blink(t), lx: 1 });
+    place(bimo, V(1.95, 0.15, -2.75)); bimo.pose({ armL: 1.3 + Math.sin(t * 12) * 0.08, armR: 0.3, bob: Math.abs(Math.sin(t * 11)) * 0.02 }); bimo.setFace({ e: 'laugh', m: talk(t, true) * 0.5, lx: -1 });
+    place(tari, V(2.5, 0.15, -3.45)); tari.pose({ armL: 0.4, armR: 1.9, bob: Math.abs(Math.sin(t * 10 + 1)) * 0.02 }); tari.setFace({ e: 'laugh', m: 0.3, lx: -1 });
+    cam(K(u, [[0, V(2.75, 1.05, -0.35)], [D, V(2.6, 1.0, -0.7)]]), V(1.6, 0.82, -3.2), { fov: 45, focus: 2.3, ap: 28 });
+  }],
+  // mock line + close on the hole
+  ['L06', 'dusk', (t, u, D) => {
+    bapakSewing(t);
+    const B = u >= D * 0.58;
+    place(ujang, V(1.05, 0.15, -3.35)); ujang.pose({}); ujang.setFace({ e: B ? 'ashamed' : 'shock', lx: 0.8, ly: 0.8, b: blink(t) });
+    place(bimo, V(1.95, 0.15, -2.75)); bimo.pose({ armL: 1.0 + Math.sin(t * 9) * 0.1, armR: 0.25, bob: Math.abs(Math.sin(t * 11)) * 0.015 });
+    bimo.setFace({ e: 'mock', m: talk(t, true), lx: -1 });
+    place(tari, V(2.5, 0.15, -3.45)); tari.pose({ armL: 0.3, armR: 2.1 }); tari.setFace({ e: 'laugh', m: 0.4, lx: -1 });
+    if (!B) cam(K(u, [[0, V(2.45, 1.02, -1.05)], [D * 0.58, V(2.4, 1.0, -1.35)]]), V(1.85, 0.92, -2.8), { fov: 42, focus: 1.55, ap: 40 });
+    else { ujang.feet[1].visible = false; put('ujangShoe', V(1.11, 0.16, -3.33), [0, 0, 0], 0.5);
+      cam(K(u, [[D * 0.58, V(1.55, 0.3, -2.5)], [D, V(1.45, 0.26, -2.72)]]), V(1.08, 0.14, -3.35), { fov: 38, focus: 0.72, ap: 50 }); }
+  }],
+  // Raka throws his shoe at Bapak
+  ['L07', 'dusk', (t, u, D) => {
+    bapakSewing(t, u > 1.2 ? 'shock' : 'neutral');
+    place(ujang, V(0.35, 0.15, -3.3));
+    const thr = clamp((u - 0.5) / 0.55);
+    ujang.pose({ armR: u < 0.5 ? K(u, [[0, 0.3], [0.5, 2.6]]) : lerp(2.6, -0.4, ease(clamp((u - 0.5) / 0.25))), armL: 0.3, lean: u < 0.5 ? 0.05 : -0.08 * (1 - thr) });
+    ujang.setFace({ e: 'angry', m: talk(t, u > 0.5 && u < 1.0) * 0.6, lx: -1 });
+    ujang.feet[1].visible = false;
+    if (u < 0.5) put('thrown', hand(ujang, 'R').add(V(0, 0, 0.04)), [0, 0, 1], 0.9);
+    else { const a = V(0.5, 1.4, -3.25), b = V(-0.15, 0.17, -3.95); const p = vl(a, b, thr); p.y += Math.sin(thr * Math.PI) * 0.45 + (thr >= 1 ? Math.abs(Math.sin((u - 1.05) * 14)) * 0.06 * Math.max(0, 1 - (u - 1.05) * 3) : 0);
+      put('thrown', p, [0, 0, thr < 1 ? -thr * 9 : 0.05], 0.9); }
+    cam(K(u, [[0, V(2.4, 1.12, -1.6)], [D, V(2.15, 1.02, -1.95)]]), V(0.0, 0.85, -4.0), { fov: 45, focus: 2.9, ap: 26, shake: thr > 0.95 && u < 1.4 ? 0.01 : 0 });
+  }],
+  // shouting + Bapak reaction
+  ['L08', 'dusk', (t, u, D) => {
+    bapakSewing(t, u < D * 0.62 ? 'shock' : 'sad'); P.needle.visible = P.held.visible = false;
+    bapak.pose({ sit: 1, armR: 0.2, armL: 0.25 });
+    place(ujang, V(0.35, 0.15, -3.3)); ujang.feet[1].visible = false;
+    ujang.pose({ armL: 0.25 + Math.sin(t * 6) * 0.05, armR: 0.25, lean: Math.sin(t * 13) * 0.01, squash: Math.sin(t * 8) * 0.01 });
+    ujang.setFace({ e: u > D * 0.4 ? 'cry' : 'angry', m: talk(t, inLine(t, 'L08')), lx: -1 });
+    put('thrown', V(-0.15, 0.17, -3.95), [0, 0, 0.05], 0.9);
+    if (u < D * 0.62) cam(K(u, [[0, V(-0.2, 1.05, -1.95)], [D * 0.62, V(-0.1, 1.03, -2.2)]]), V(0.35, 0.98, -3.3), { fov: 42, focus: 1.2, ap: 40, shake: 0.006 });
+    else cam(K(u, [[D * 0.62, V(-0.1, 1.2, -2.55)], [D, V(-0.15, 1.2, -2.85)]]), V(-0.3, 1.18, -4.68), { fov: 42, focus: 1.9, ap: 40 });
+  }],
+  // Bapak smiles, picks up the shoe
+  ['L09', 'dusk', (t, u, D) => {
+    place(bapak, BAPAK_SEAT); bapak.setShoes('worn');
+    const reach = K(u, [[0.8, 0], [1.8, 1], [2.8, 1], [3.6, 0.3]]);
+    bapak.pose({ sit: 1, armR: lerp(0.15, 0.95, reach), armL: 0.2, lean: -0.22 * reach });
+    bapak.setFace({ e: u < 0.8 ? 'sad' : 'smile', b: blink(t), lx: 0.5, ly: reach * 0.8 });
+    place(ujang, V(0.35, 0.15, -3.3)); ujang.feet[1].visible = false; ujang.pose({}); ujang.setFace({ e: 'cry', lx: -1 });
+    if (u < 2.3) put('thrown', V(-0.15, 0.17, -3.95), [0, 0, 0.05], 0.9);
+    else put('thrown', hand(bapak, 'R').add(V(0.04, 0.03, 0.08)), [0, 0, 0.2], 0.85);
+    cam(K(u, [[0, V(-1.35, 1.12, -2.2)], [D, V(-1.1, 1.05, -2.55)]]), V(-0.15, 0.82, -4.25), { fov: 45, focus: 2.4, ap: 28 });
+  }],
+  // "Besok pagi, ya, Nak."
+  ['L10', 'dusk', (t, u, D) => {
+    place(bapak, BAPAK_SEAT); bapak.pose({ sit: 1, armR: 0.5, armL: 0.25, headTilt: 0.08 });
+    bapak.setFace({ e: inLine(t, 'L10') ? 'smile' : 'soft', m: talk(t, inLine(t, 'L10')) * 0.6, b: blink(t), lx: 0.6, ly: -0.3 });
+    put('thrown', hand(bapak, 'R').add(V(0.04, 0.03, 0.08)), [0, 0, 0.2], 0.85);
+    cam(K(u, [[0, V(0.1, 1.22, -2.95)], [D, V(-0.02, 1.22, -3.25)]]), V(-0.3, 1.2, -4.68), { fov: 42, focus: 1.6, ap: 40 });
+    fadeOut(u, D, 0.45);
+  }],
+  // morning: new shoes on the doormat
+  ['L11', 'morn', (t, u, D) => {
+    fadeIn(u, 0.4); rackShoes.forEach(m => m.visible = false);
+    put('matL', V(1.15, 0.17, -5.0), [0, 0, 0], 0.75); put('matR', V(1.45, 0.17, -4.9), [0, 0, 0], 0.75);
+    place(ujang, V(1.3, 0.37, -5.6)); ujang.setShoes('bare'); ujang.pose({ armL: 0.15, armR: 0.15 });
+    ujang.setFace({ e: u < D * 0.45 ? 'shock' : 'smile', ly: 1, b: blink(t) });
+    cam(K(u, [[0, V(1.55, 0.4, -3.65)], [D * 0.45, V(1.5, 0.45, -3.8)], [D, V(1.5, 0.95, -3.35)]]), K(u, [[0, V(1.3, 0.22, -5.0)], [D * 0.45, V(1.3, 0.3, -5.0)], [D, V(1.3, 0.9, -5.4)]]), { fov: 42, ap: 34 });
+  }],
+  // Raka holds up the repaired shoe
+  ['L12', 'morn', (t, u, D) => {
+    place(ujang, V(1.3, 0.37, -5.6)); ujang.setShoes('bare'); ujang.pose({ armR: 2.35 + Math.sin(u * 3) * 0.06, armL: 0.5, bob: Math.abs(Math.sin(t * 6)) * 0.015 }); ujang.setFace({ e: 'smile', m: 0.25, b: blink(t), ly: -0.5 });
+    const sp = Math.sin(u * 1.6) * 0.4; put('show', hand(ujang, 'R').add(V(0.07, -0.06, 0.05)), [0, sp * 0.3, 0.15 + Math.sin(u * 2) * 0.05], 0.85);
+    put('matR', V(1.45, 0.17, -4.9), [0, 0, 0], 0.75);
+    cam(K(u, [[0, V(1.6, 1.15, -3.6)], [D, V(1.5, 1.18, -4.0)]]), V(1.48, 1.2, -5.5), { fov: 45, focus: 1.8, ap: 36 });
+  }],
+  // Raka runs off happily
+  ['L13', 'morn', (t, u, D) => {
+    bapakSewing(t, 'neutral', { shoes: 'bare' }); bapak.root.visible = false; rackShoes.forEach(m => m.visible = false);
+    const x = K(u, [[0, 3.0], [D, 1.4]], x => x); place(ujang, V(x, 0.15, -3.15)); ujang.setShoes('new');
+    ujang.pose({ walk: t * 10, walkAmt: 1.3, armL: 0.5, armR: 0.5, bob: Math.abs(Math.sin(t * 10)) * 0.03 }); ujang.setFace({ e: 'smile', m: 0.3, lx: -1, b: blink(t) });
+    cam(V(x + 0.45, 1.0, -0.95), V(x - 0.25, 0.82, -3.2), { fov: 45, focus: 2.3, ap: 30 });
+  }],
+  // ... and stops
+  ['L14', 'morn', (t, u, D) => {
+    bapakSewing(t, 'neutral', { shoes: 'bare' }); rackShoes.forEach(m => m.visible = false);
+    const run = clamp(1 - u / 1.1); const x = 1.4 - (1 - Math.pow(1 - clamp(u / 1.1), 2)) * 1.05;
+    place(ujang, V(x, 0.15, -3.15)); ujang.setShoes('new');
+    ujang.pose({ walk: t * 10, walkAmt: 1.3 * run, armL: 0.5 * run + 0.1, armR: 0.5 * run + 0.1, lean: u > 1.1 && u < 1.4 ? -0.05 : 0 });
+    ujang.setFace({ e: u < 1.2 ? 'smile' : 'shock', lx: u < 1.2 ? -1 : -0.7, ly: u < 1.2 ? 0 : 0.8 });
+    if (u < 1.25) cam(V(x + 0.45, 1.0, -0.95), V(x - 0.25, 0.82, -3.2), { fov: 45, focus: 2.3, ap: 30 });
+    else cam(K(u, [[1.25, V(0.75, 1.0, -1.95)], [D, V(0.65, 0.98, -2.2)]]), V(0.35, 0.95, -3.15), { fov: 40, focus: 1.05, ap: 42 });
+  }],
+  // Bapak working barefoot
+  ['L15', 'morn', (t, u, D) => {
+    bapakSewing(t, 'neutral', { shoes: 'bare' }); rackShoes.forEach(m => m.visible = false); bapak.feet.forEach(f => f.visible = false);
+    put('feet', V(-0.3, 0.155, -4.42), [0, 0, 0], 0.95); put('nosole', V(0.22, 0.16, -4.3), [0, 0, 0], 0.85);
+    place(ujang, V(0.35, 0.15, -3.15)); ujang.setShoes('new'); ujang.pose({}); ujang.setFace({ e: 'shock', ly: 1, lx: -0.6 });
+    cam(K(u, [[0, V(0.95, 1.2, -1.45)], [D, V(0.75, 0.85, -1.9)]]), K(u, [[0, V(-0.3, 1.0, -4.4)], [D, V(-0.3, 0.5, -4.5)]]), { fov: 45, focus: 2.8, ap: 24 });
+  }],
+  // cracked bare feet
+  ['L16', 'morn', (t, u, D) => {
+    bapakSewing(t, 'neutral', { shoes: 'bare' }); rackShoes.forEach(m => m.visible = false); bapak.feet.forEach(f => f.visible = false);
+    put('feet', V(-0.3, 0.155, -4.42), [0, 0, 0], 0.95); put('nosole', V(0.22, 0.16, -4.3), [0, 0, 0], 0.85);
+    cam(K(u, [[0, V(-0.3, 0.3, -3.3)], [D, V(-0.32, 0.27, -3.7)]]), V(-0.32, 0.19, -4.42), { fov: 36, focus: 0.9, ap: 48 });
+  }],
+  // his sole is on Raka's shoe
+  ['L17', 'morn', (t, u, D) => {
+    bapakSewing(t, 'neutral', { shoes: 'bare' }); rackShoes.forEach(m => m.visible = false); bapak.feet.forEach(f => f.visible = false);
+    put('feet', V(-0.3, 0.155, -4.42), [0, 0, 0], 0.95); put('nosole', V(0.22, 0.16, -4.3), [0, 0, 0], 0.85);
+    place(ujang, V(0.35, 0.15, -3.15)); ujang.setShoes('new'); ujang.pose({}); ujang.setFace({ e: u < D * 0.7 ? 'sad' : 'teary', ly: 1, lx: -0.5, b: blink(t) });
+    const a = D * 0.4, b2 = D * 0.7;
+    if (u < a) { ujang.feet[1].visible = false; put('ujangNew', V(0.41, 0.16, -3.13), [0, 0, 0], 0.5);
+      cam(K(u, [[0, V(0.85, 0.3, -2.4)], [a, V(0.78, 0.27, -2.55)]]), V(0.4, 0.13, -3.15), { fov: 36, focus: 0.8, ap: 50 }); }
+    else if (u < b2) cam(K(u, [[a, V(0.55, 0.32, -3.55)], [b2, V(0.5, 0.29, -3.7)]]), V(0.2, 0.17, -4.3), { fov: 36, focus: 0.68, ap: 50 });
+    else cam(K(u, [[b2, V(0.75, 1.0, -2.1)], [D, V(0.7, 1.0, -2.3)]]), V(0.35, 0.96, -3.15), { fov: 40, focus: 1.0, ap: 42 });
+  }],
+  // Raka takes his shoes off, sits by Bapak
+  ['L18', 'morn', (t, u, D) => {
+    bapakSewing(t, u < D * 0.5 ? 'neutral' : 'shock', { shoes: 'bare' }); rackShoes.forEach(m => m.visible = false); bapak.feet.forEach(f => f.visible = false);
+    put('feet', V(-0.3, 0.155, -4.42), [0, 0, 0], 0.95);
+    const off = u > D * 0.3, sit = K(u, [[D * 0.6, 0], [D * 0.85, 1]]);
+    const p = K(u, [[D * 0.32, V(0.35, 0.15, -3.15)], [D * 0.6, V(0.48, 0.15, -4.35)]]);
+    place(ujang, p); ujang.setShoes(off ? 'bare' : 'new');
+    ujang.pose({ sit, walk: t * 6, walkAmt: u > D * 0.32 && u < D * 0.6 ? 0.7 : 0, armL: 0.2, armR: 0.2 });
+    ujang.setFace({ e: 'teary', ly: 0.6, lx: -0.6, b: blink(t) });
+    put('nosole', V(0.85, 0.16, -3.95), [0, 0, 0], 0.85);
+    if (off) { put('newL', V(0.3, 0.17, -3.85), [0, 0, 0], 0.6); put('newR', V(0.58, 0.17, -3.78), [0, 0, 0], 0.6); }
+    cam(K(u, [[0, V(0.75, 1.15, -1.45)], [D, V(0.55, 1.0, -1.95)]]), K(u, [[0, V(0.05, 0.8, -3.7)], [D, V(0.1, 0.72, -4.3)]]), { fov: 45, focus: 2.4, ap: 28 });
+  }],
+  // "Pak... ajarin Raka jahit sepatu, ya."
+  ['L19', 'morn', (t, u, D) => {
+    place(bapak, BAPAK_SEAT); bapak.setShoes('bare'); rackShoes.forEach(m => m.visible = false);
+    const pat = K(u, [[D * 0.55, 0], [D * 0.8, 1]]);
+    bapak.pose({ sit: 1, armR: lerp(0.5, 1.4, pat) + Math.sin(t * 5) * 0.04 * pat, armL: 0.6, lean: -0.05 * pat });
+    bapak.setFace({ e: u < D * 0.45 ? 'shock' : 'crysmile', b: blink(t), lx: 0.8, ly: 0.5 });
+    put('needle', hand(bapak, 'L').add(V(0, 0.08, 0.06)), [0, 0, 0.3], 1);
+    place(ujang, V(0.48, 0.15, -4.35)); ujang.setShoes('bare'); ujang.pose({ sit: 1, armL: 0.2, armR: 0.2, headTilt: -0.05 });
+    ujang.setFace({ e: 'cry', m: talk(t, inLine(t, 'L19')) * 0.7, lx: -1, ly: -0.6 });
+    put('nosole', V(0.85, 0.16, -3.95), [0, 0, 0], 0.85); put('newL', V(0.3, 0.17, -3.85), [0, 0, 0], 0.6); put('newR', V(0.58, 0.17, -3.78), [0, 0, 0], 0.6);
+    cam(K(u, [[0, V(0.3, 1.0, -2.0)], [D, V(0.25, 0.95, -2.3)]]), V(0.1, 0.85, -4.5), { fov: 45, focus: 2.2, ap: 34 });
+  }],
+  // closing wide
+  ['L20', 'morn', (t, u, D) => {
+    place(bapak, BAPAK_SEAT); bapak.setShoes('bare'); rackShoes.forEach(m => m.visible = false);
+    bapak.pose({ sit: 1, armR: 1.4 + Math.sin(t * 3) * 0.03, armL: 0.6 }); bapak.setFace({ e: 'crysmile', b: blink(t), lx: 0.8, ly: 0.5 });
+    place(ujang, V(0.48, 0.15, -4.35)); ujang.setShoes('bare'); ujang.pose({ sit: 1, headTilt: 0.12 }); ujang.setFace({ e: 'crysmile', lx: -1, b: blink(t, 0.7) });
+    put('nosole', V(0.85, 0.16, -3.95), [0, 0, 0], 0.85); put('newL', V(0.3, 0.17, -3.85), [0, 0, 0], 0.6); put('newR', V(0.58, 0.17, -3.78), [0, 0, 0], 0.6);
+    cam(K(u, [[0, V(0.35, 0.95, -2.2)], [D, V(0.6, 3.6, 4.0)]], eio), K(u, [[0, V(0.1, 0.65, -4.4)], [D, V(0.1, 1.9, -4.4)]], eio), { fov: 45, ap: 18 });
+    fadeOut(u, D, 0.8);
+  }],
+];
+let fadeV = 0;
+function fadeIn(u, d) { fadeV = Math.max(fadeV, 1 - clamp(u / d)); }
+function fadeOut(u, D, d) { fadeV = Math.max(fadeV, clamp((u - (D - d)) / d)); }
+const shotStart = SHOTS.map((s, i) => i === 0 ? 0 : S(s[0]) - 0.12);
+
+window.__TOTAL = TL.total;
+window.__render = (t) => {
+  let i = 0; while (i + 1 < SHOTS.length && t >= shotStart[i + 1]) i++;
+  const [, look, fn] = SHOTS[i]; const t0 = shotStart[i], D = (i + 1 < SHOTS.length ? shotStart[i + 1] : TL.total) - t0;
+  hideAll(); fadeV = 0;
+  CH.forEach(c => { c.feet.forEach(f => f.visible = true); c.setShoes(c === bapak ? 'worn' : 'old'); c.pose({}); });
+  setLook(look);
+  fn(t, t - t0, D);
+  if (window.__camOverride) { const o = window.__camOverride; CAM = { ...CAM, pos: V(o[0], o[1], o[2]), tgt: V(o[3], o[4], o[5]), fov: o[6] ?? CAM.fov, shake: 0 }; }
+  // camera
+  const shk = CAM.shake; const off = V(Math.sin(t * 37) * shk, Math.sin(t * 29 + 1) * shk, 0);
+  camera.position.copy(CAM.pos).add(off); camera.fov = CAM.fov; camera.updateProjectionMatrix(); camera.lookAt(CAM.tgt.clone().add(off.multiplyScalar(0.5)));
+  // billboards
+  CH.forEach(c => { if (!c.root.visible) return; const d = camera.position.clone().sub(c.root.position); c.root.rotation.y = Math.atan2(d.x, d.z); });
+  Object.values(P).forEach(m => { if (!m.visible) return; const d = camera.position.clone().sub(m.position); m.rotation.y += Math.atan2(d.x, d.z); });
+  aimSun(V(0, 0, -3.5));
+  // focus distance
+  const fd = CAM.focus ?? camera.position.distanceTo(CAM.tgt);
+  post.uniforms.focus.value = fd; post.uniforms.ap.value = CAM.ap * 0.4; post.uniforms.maxR.value = CAM.maxR; post.uniforms.time.value = t;
+  renderer.setRenderTarget(rt); renderer.render(scene, camera);
+  renderer.setRenderTarget(null); renderer.render(postScene, postCam);
+  captions(t);
+  document.getElementById('fade').style.opacity = fadeV;
+};
+window.__ready = true;
+</script>
+</body></html>

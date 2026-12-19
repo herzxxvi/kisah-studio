@@ -1,0 +1,156 @@
+{
+ "title": "Sepatu Bapak",
+ "names": [
+  "Ujang",
+  "Jang"
+ ],
+ "forbid": [
+  "Raka",
+  "Dion"
+ ],
+ "lead": 0.35,
+ "tempo": 1.06,
+ "_help": "lines: [id, text, exaggeration 0.4-0.55, cfg_weight 0.45-0.5, pause after (s)]. Ids are referenced by the shots in stage/index.html and the score in tools/music.py.",
+ "lines": [
+  [
+   "L01",
+   "Ujang malu, punya bapak tukang sol sepatu.",
+   0.5,
+   0.45,
+   0.35
+  ],
+  [
+   "L02",
+   "Sampai suatu pagi, dia lihat kaki bapaknya.",
+   0.5,
+   0.45,
+   0.8
+  ],
+  [
+   "L03",
+   "Tiap pulang sekolah, Ujang lewat lapak kecil di depan ruko.",
+   0.5,
+   0.5,
+   0.25
+  ],
+  [
+   "L04",
+   "Bapaknya duduk di situ, menjahit sepatu orang, dari pagi sampai magrib.",
+   0.5,
+   0.5,
+   0.6
+  ],
+  [
+   "L05",
+   "Sore itu, teman-temannya ketawa.",
+   0.55,
+   0.5,
+   0.2
+  ],
+  [
+   "L06",
+   "Sepatu kamu bolong, Jang! Bapak kamu tukang sol, kok sepatu anaknya sendiri jebol?",
+   0.75,
+   0.4,
+   0.5
+  ],
+  [
+   "L07",
+   "Ujang lempar sepatunya ke depan bapak.",
+   0.6,
+   0.5,
+   0.2
+  ],
+  [
+   "L08",
+   "Bapak benerin sepatu semua orang, tapi sepatu Ujang enggak pernah!",
+   0.85,
+   0.35,
+   0.8
+  ],
+  [
+   "L09",
+   "Bapak tidak marah. Dia cuma tersenyum, memungut sepatu itu, lalu berkata,",
+   0.45,
+   0.5,
+   0.4
+  ],
+  [
+   "L10",
+   "Besok pagi, ya, Nak.",
+   0.4,
+   0.5,
+   1.0
+  ],
+  [
+   "L11",
+   "Besok paginya, sepatu Ujang sudah ada di depan pintu.",
+   0.5,
+   0.5,
+   0.2
+  ],
+  [
+   "L12",
+   "Solnya tebal, jahitannya rapi. Kayak baru.",
+   0.55,
+   0.5,
+   0.5
+  ],
+  [
+   "L13",
+   "Ujang lari ke sekolah sambil senyum.",
+   0.55,
+   0.5,
+   0.2
+  ],
+  [
+   "L14",
+   "Tapi pas lewat lapak, dia berhenti.",
+   0.45,
+   0.5,
+   0.8
+  ],
+  [
+   "L15",
+   "Bapak lagi kerja, tanpa alas kaki.",
+   0.45,
+   0.5,
+   0.3
+  ],
+  [
+   "L16",
+   "Telapak kakinya pecah-pecah, nginjak aspal yang kasar.",
+   0.45,
+   0.5,
+   0.7
+  ],
+  [
+   "L17",
+   "Sol baru di sepatu Ujang, ternyata sol sepatu bapaknya sendiri.",
+   0.5,
+   0.45,
+   1.0
+  ],
+  [
+   "L18",
+   "Ujang diam lama. Lalu dia lepas sepatunya, duduk di sebelah bapak.",
+   0.45,
+   0.5,
+   0.5
+  ],
+  [
+   "L19",
+   "Pak, ajari Ujang menjahit sepatu, ya.",
+   0.6,
+   0.4,
+   1.0
+  ],
+  [
+   "L20",
+   "Karena ada orang yang rela berjalan tanpa alas, asal langkah anaknya tidak sakit.",
+   0.5,
+   0.45,
+   1.5
+  ]
+ ]
+}

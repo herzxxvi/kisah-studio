@@ -1,0 +1,10 @@
+node_modules/
+stage/lib/
+stage/assets/
+stage/timeline.json
+audio/
+out/
+__pycache__/
+*.pyc
+.venv/
+venv/
